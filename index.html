@@ -218,7 +218,7 @@ function updateFire(dt, move) {
     f.y += (1 - f.y) * Math.min(1, dt * 8);
     let hit = null;
     for (const o of obstacles)
-      if (Math.abs(o.z - f.z) < o.hz + .35 && o.x + o.w/2 >= from && o.x - move - o.w/2 <= f.x && (!hit || o.x < hit.x)) hit = o;
+      if (Math.abs(o.z - f.z) < o.hz + .35 && o.x + o.w/2 >= from && o.x - move - (o.fly || 0) * dt - o.w/2 <= f.x && (!hit || o.x < hit.x)) hit = o;
     if (hit) {
       f.done = true;
       obstacles.splice(obstacles.indexOf(hit), 1);
@@ -268,7 +268,7 @@ const KINDS = {     // w = depth along the road, hz = half width across it
   mushroom: { w: 1.1, hz: .65, lo: 0, hi: 1.45, z: 0 },
   crystals: { w: .9,  hz: .8,  lo: 0, hi: 1.25, z: 0 },
   log:      { w: 1.0, hz: .9,  lo: 0, hi: .8,   z: 0 },
-  bug:      { w: 1.1, hz: .5,  lo: 1.3, hi: 2.1, z: 0 },
+  bug:      { w: 1.1, hz: .5,  lo: 1.3, hi: 2.1, z: 0, fly: 6 },   // fly = its own speed toward the dino
 };
 const SPAWN = 50;
 function spawn() {
@@ -309,7 +309,7 @@ function update(dt) {
   const low = duck && y <= 0, top = y + (low ? 1.05 : 1.95), right = low ? 1.1 : .75;
   updateFire(dt, move);
   for (const o of obstacles) {
-    o.x -= move;
+    o.x -= move + (o.fly || 0) * dt;
     if (o.x - o.w*.4 < right && o.x + o.w*.4 > -.5 && Math.abs(o.z - pz) < o.hz + .35 && y + .12 < o.hi && top > o.lo + .05) gameOver();
   }
   for (const p of pickups) {
