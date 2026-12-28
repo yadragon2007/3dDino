@@ -26,7 +26,7 @@
 <div class="hud" id="panel">
   <h1 id="title">Sunny Stomp</h1>
   <div id="msg">Press SPACE or tap to run</div>
-  <div id="help">SPACE / ↑ / tap: jump &nbsp;·&nbsp; ↓ / swipe down: duck &nbsp;·&nbsp; P: pause</div>
+  <div id="help">← → or A D / drag: move &nbsp;·&nbsp; SPACE / ↑ / tap: jump &nbsp;·&nbsp; ↓ / swipe down: duck &nbsp;·&nbsp; P: pause</div>
 </div>
 <button id="mute">Sound: on</button>
 
@@ -182,13 +182,15 @@ const $ = id => document.getElementById(id);
 let state = "ready", t = 0, dist = 0, speed = 9, y = 0, vy = 0, duck = false;
 let score = 0, berries = 0, nextAt = 4, overAt = 0, land = 0, best = 0;
 let obstacles = [], pickups = [], bits = [];
+let pz = 0, vz = 0, steerTo = null;      // sideways position, speed, drag target
+const held = { left: false, right: false }, LIMIT = 3.7, LANES = [-2.8, 0, 2.8];
 try { best = +localStorage.getItem("sunnyStompBest") || 0; } catch (e) {}
 const pad = n => String(Math.floor(n)).padStart(5, "0");
 $("best").textContent = "BEST " + pad(best);
 
 function reset() {
   dist = 0; speed = 9; y = 0; vy = 0; score = 0; berries = 0; nextAt = 4; land = 0; step = 0;
-  obstacles = []; pickups = []; bits = [];
+  obstacles = []; pickups = []; bits = []; pz = 0; vz = 0; steerTo = null;
   Object.assign(pal, LANDS[0]);
   $("berries").textContent = "● 0";
 }
@@ -219,26 +221,33 @@ function gameOver() {
   panel("Bonk!", `Score ${Math.floor(score)} · ${berries} berries. Press SPACE or tap to retry`);
 }
 function burst(x, by, color, n) {
-  for (let i = 0; i < n; i++) bits.push({ x, y: by, z: (Math.random()-.5), color,
+  for (let i = 0; i < n; i++) bits.push({ x, y: by, z: pz + (Math.random()-.5), color,
     vx: (Math.random()-.6)*5, vy: Math.random()*5+1, vz: (Math.random()-.5)*3, life: .7 });
 }
 
 /* hit boxes: w = width, lo/hi = vertical extent */
-const KINDS = {
-  mushroom: { w: 1.1, lo: 0, hi: 1.45 },
-  crystals: { w: 1.7, lo: 0, hi: 1.25 },
-  log:      { w: 1.0, lo: 0, hi: .8 },
-  bug:      { w: 1.1, lo: 1.3, hi: 2.1 },
+const KINDS = {     // w = depth along the road, hz = half width across it
+  mushroom: { w: 1.1, hz: .65, lo: 0, hi: 1.45, z: 0 },
+  crystals: { w: .9,  hz: .8,  lo: 0, hi: 1.25, z: 0 },
+  log:      { w: 1.0, hz: .9,  lo: 0, hi: .8,   z: 0 },
+  bug:      { w: 1.1, hz: .5,  lo: 1.3, hi: 2.1, z: 0 },
 };
 const SPAWN = 50;
 function spawn() {
   const names = score > 150 ? ["mushroom","crystals","log","bug"] : ["mushroom","crystals","log"];
-  const kind = names[Math.random() * names.length | 0];
-  obstacles.push({ kind, x: SPAWN, ...KINDS[kind] });
+  const pick = () => names[Math.random() * names.length | 0];
+  if (Math.random() < .2) {           // a long log across the whole road: jump it
+    obstacles.push({ x: SPAWN, kind: "log", ...KINDS.log, hz: 4.5 });
+  } else {                            // one or two obstacles, always leaving a lane free
+    const lanes = [...LANES].sort((a, b) => Math.abs(a - pz) - Math.abs(b - pz));
+    if (Math.random() < .35) lanes.sort(() => Math.random() - .5);
+    const count = Math.random() < .5 ? 1 : 2;
+    for (let i = 0; i < count; i++) { const kind = pick(); obstacles.push({ x: SPAWN, kind, ...KINDS[kind], z: lanes[i] }); }
+  }
   const gap = speed * (1.05 + Math.random() * .8);
-  if (Math.random() < .65) {          // berries sit in the clear space between obstacles
-    const high = Math.random() < .5;
-    for (let i = 0; i < 3; i++) pickups.push({ x: SPAWN + gap*.5 + (i-1)*.9, y: high ? 1.9 + (i === 1 ? .35 : 0) : .7 });
+  if (Math.random() < .7) {           // berries sit in the clear space between obstacles
+    const high = Math.random() < .4, z = LANES[Math.random() * 3 | 0];
+    for (let i = 0; i < 3; i++) pickups.push({ x: SPAWN + gap*.5 + (i-1)*.9, z, y: high ? 1.9 + (i === 1 ? .35 : 0) : .7 });
   }
   nextAt = dist + gap;
 }
@@ -247,6 +256,12 @@ function update(dt) {
   speed = Math.min(20, speed + dt * .18);
   const move = speed * dt;
   dist += move; score += move * 1.1;
+  // steering eases toward the wanted sideways speed, so starts and stops are smooth
+  let want = (held.right - held.left) * 9;
+  if (!want && steerTo !== null) want = Math.max(-11, Math.min(11, (steerTo - pz) * 10));
+  vz += (want - vz) * Math.min(1, dt * 12);
+  pz += vz * dt;
+  if (Math.abs(pz) > LIMIT) { pz = Math.sign(pz) * LIMIT; vz = 0; }
   if (y > 0 || vy > 0) {
     vy -= (duck ? 90 : 36) * dt;
     y += vy * dt;
@@ -256,11 +271,11 @@ function update(dt) {
   const low = duck && y <= 0, top = y + (low ? 1.05 : 1.95), right = low ? 1.1 : .75;
   for (const o of obstacles) {
     o.x -= move;
-    if (o.x - o.w*.4 < right && o.x + o.w*.4 > -.5 && y + .12 < o.hi && top > o.lo + .05) gameOver();
+    if (o.x - o.w*.4 < right && o.x + o.w*.4 > -.5 && Math.abs(o.z - pz) < o.hz + .35 && y + .12 < o.hi && top > o.lo + .05) gameOver();
   }
   for (const p of pickups) {
     p.x -= move;
-    if (p.x < 1.3 && p.x > -.8 && p.y > y - .2 && p.y < top + .2) {
+    if (p.x < 1.3 && p.x > -.8 && Math.abs(p.z - pz) < .85 && p.y > y - .2 && p.y < top + .2) {
       p.got = true; berries++; score += 25;
       $("berries").textContent = "● " + berries;
       tone(880, .12, "square", .04, 500); burst(p.x, p.y, C.berry, 5);
@@ -278,73 +293,76 @@ function dino() {
   const run = state === "run" && y <= 0 ? Math.sin(dist * 2.4) : 0;
   const by = y + (low ? -.3 : 0) + Math.abs(run) * .06;
   const tilt = y > 0 ? vy * .018 : 0;
+  const lean = vz * .022;             // head leads and tail trails while steering
   // legs
-  for (const [z, s] of [[.34, 1], [-.34, -1]]) {
-    const a = y > 0 ? .5 * s : run * s * .8, hipY = y + (low ? .5 : .75);
+  for (const [side, s] of [[.34, 1], [-.34, -1]]) {
+    const z = pz + side, a = y > 0 ? .5 * s : run * s * .8, hipY = y + (low ? .5 : .75);
     const len = low ? .5 : .72;
     box(Math.sin(a)*len*.5, hipY - Math.cos(a)*len*.5, z, .3, len, .26, C.body, a);
     box(Math.sin(a)*len + .14, Math.max(y + .08, hipY - Math.cos(a)*len), z, .5, .16, .32, C.spike);
   }
   // body and belly
-  box(0, by + 1.0, 0, 1.15, .85, .78, C.body, tilt);
-  box(.18, by + .83, 0, .9, .52, .82, C.belly, tilt);
+  box(0, by + 1.0, pz, 1.15, .85, .78, C.body, tilt);
+  box(.18, by + .83, pz, .9, .52, .82, C.belly, tilt);
   // tail
   const wag = Math.sin(t * 8) * .08;
-  box(-.75, by + 1.0 + wag*.5, 0, .6, .46, .5, C.body, -.2);
-  box(-1.18, by + 1.14 + wag, 0, .45, .3, .32, C.body, -.4);
-  gem(-1.5, by + 1.3 + wag*1.5, 0, .5, .42, .3, C.spike);
+  box(-.75, by + 1.0 + wag*.5, pz - lean*.5, .6, .46, .5, C.body, -.2);
+  box(-1.18, by + 1.14 + wag, pz - lean, .45, .3, .32, C.body, -.4);
+  gem(-1.5, by + 1.3 + wag*1.5, pz - lean*1.6, .5, .42, .3, C.spike);
   // back spikes
-  for (let i = 0; i < 3; i++) gem(-.4 + i*.34, by + 1.5 + i*.03 + tilt*(i-1)*.3, 0, .38, .52, .18, C.spike);
+  for (let i = 0; i < 3; i++) gem(-.4 + i*.34, by + 1.5 + i*.03 + tilt*(i-1)*.3, pz, .38, .52, .18, C.spike);
   // head
-  const hx = low ? 1.0 : .62, hy = by + (low ? 1.12 : 1.72);
-  if (!low) box(.45, by + 1.38, 0, .46, .5, .46, C.body, -.35);
-  box(hx, hy, 0, .82, .66, .7, C.body, tilt);
-  box(hx + .48, hy - .1, 0, .46, .4, .6, C.body, tilt);
-  box(hx + .42, hy - .33, 0, .55, .12, .56, C.belly, tilt);
-  box(hx - .28, hy + .43, 0, .62, .2, .16, C.crest, .45);      // swept-back head crest
-  gem(hx - .62, hy + .6, 0, .34, .34, .2, C.sun);
-  for (const z of [.36, -.36]) {
-    box(hx + .12, hy + .1, z, .26, state === "over" ? .07 : .28, .06, C.white);
-    box(hx + .17, hy + .09, z * 1.09, .12, state === "over" ? .07 : .15, .04, C.dark);
-    box(hx + .66, hy - .02, z * .72, .08, .08, .14, C.dark);
-    box(.45, by + .85, z * 1.2, .42, .15, .14, C.body, -.5);   // little arms
+  const hx = low ? 1.0 : .62, hy = by + (low ? 1.12 : 1.72), hz = pz + lean;
+  if (!low) box(.45, by + 1.38, pz + lean*.5, .46, .5, .46, C.body, -.35);
+  box(hx, hy, hz, .82, .66, .7, C.body, tilt);
+  box(hx + .48, hy - .1, hz, .46, .4, .6, C.body, tilt);
+  box(hx + .42, hy - .33, hz, .55, .12, .56, C.belly, tilt);
+  box(hx - .28, hy + .43, hz, .62, .2, .16, C.crest, .45);      // swept-back head crest
+  gem(hx - .62, hy + .6, hz, .34, .34, .2, C.sun);
+  for (const side of [.36, -.36]) {
+    box(hx + .12, hy + .1, hz + side, .26, state === "over" ? .07 : .28, .06, C.white);
+    box(hx + .17, hy + .09, hz + side * 1.09, .12, state === "over" ? .07 : .15, .04, C.dark);
+    box(hx + .66, hy - .02, hz + side * .72, .08, .08, .14, C.dark);
+    box(.45, by + .85, pz + side * 1.2, .42, .15, .14, C.body, -.5);   // little arms
   }
-  blob(0, 0, 1.6 - Math.min(y, 2.5) * .3, .9);
+  blob(0, pz, 1.6 - Math.min(y, 2.5) * .3, .9);
 }
 function blob(x, z, w, d) { box(x, .02, z, w, .01, d, C.shadow, 0, 0, 1, .24); }
 
 function obstacle(o) {
-  const x = o.x;
+  const x = o.x, z = o.z;
   if (o.kind === "mushroom") {
-    box(x, .5, 0, .46, 1.0, .46, C.stem);
-    box(x, 1.08, 0, 1.3, .36, 1.2, C.cap);
-    box(x, 1.36, 0, .85, .28, .8, C.cap);
-    for (const [dx, dy, dz] of [[-.35,1.27,.4],[.3,1.12,.61],[.1,1.51,.05],[.45,1.27,.1],[-.66,1.1,-.25],[-.66,1.05,.3],[-.44,1.39,-.05]]) box(x+dx, dy, dz, .2, .12, .2, C.white);
-    gem(x + .55, .22, .5, .4, .44, .4, C.cap); box(x + .55, .08, .5, .12, .16, .12, C.stem);
+    box(x, .5, z, .46, 1.0, .46, C.stem);
+    box(x, 1.08, z, 1.3, .36, 1.2, C.cap);
+    box(x, 1.36, z, .85, .28, .8, C.cap);
+    for (const [dx, dy, dz] of [[-.35,1.27,.4],[.3,1.12,.61],[.1,1.51,.05],[-.66,1.1,-.25],[-.66,1.05,.3],[-.44,1.39,-.05]])
+      box(x+dx, dy, z+dz, .2, .12, .2, C.white);
+    gem(x - .35, .22, z + .55, .4, .44, .4, C.cap); box(x - .35, .08, z + .55, .12, .16, .12, C.stem);
   } else if (o.kind === "crystals") {
-    gem(x, .6, 0, .7, 1.5, .7, C.crystal, .04, 0, .15);
-    gem(x - .55, .4, .2, .55, 1.0, .55, C.crystal2, .35, 0, .2);
-    gem(x + .55, .42, -.15, .55, 1.1, .55, C.crystal2, -.32, 0, .2);
-    gem(x + .2, .22, .5, .35, .6, .35, C.berry, -.15, 0, .2);
+    gem(x, .6, z, .7, 1.5, .7, C.crystal, 0, .04, .15);
+    gem(x + .2, .4, z - .55, .55, 1.0, .55, C.crystal2, 0, -.35, .2);
+    gem(x - .15, .42, z + .55, .55, 1.1, .55, C.crystal2, 0, .32, .2);
+    gem(x - .5, .22, z + .2, .35, .6, .35, C.berry, 0, .15, .2);
   } else if (o.kind === "log") {
-    box(x, .4, 0, .8, .8, 1.7, C.log);
-    box(x, .4, 0, .8, .8, 1.7, C.log, Math.PI/4);
-    box(x, .4, .9, .6, .6, .1, C.ring); box(x, .4, .96, .28, .28, .06, C.log);
-    gem(x - .1, 1.02, .4, .5, .4, .3, pal.leaf, .5);
+    const len = o.hz > 2 ? 9 : 1.8;
+    box(x, .4, z, .8, .8, len, C.log);
+    box(x, .4, z, .8, .8, len, C.log, Math.PI/4);
+    for (const s of [1, -1]) box(x, .4, z + s*(len/2 + .04), .6, .6, .1, C.ring);
+    for (let dz = -len/2 + .9; dz < len/2; dz += 2.2) gem(x - .1, 1.02, z + dz, .4, .4, .5, pal.leaf);
   } else {
     const by = 1.7 + Math.sin(t * 6 + x * .3) * .08, flap = Math.sin(t * 24) * .6;
-    box(x + .1, by, 0, .8, .55, .6, C.bug);
-    box(x + .2, by, 0, .2, .59, .64, C.dark);
-    box(x - .45, by + .02, 0, .4, .42, .46, C.dark);
+    box(x + .1, by, z, .8, .55, .6, C.bug);
+    box(x + .2, by, z, .2, .59, .64, C.dark);
+    box(x - .45, by + .02, z, .4, .42, .46, C.dark);
     for (const s of [1, -1]) {
-      box(x - .6, by + .1, s*.2, .08, .14, .12, C.white, 0, 0, .6);
-      box(x + .15, by + .38 + Math.abs(flap)*.15, s*.55, .55, .06, .8, C.wing, 0, -s*(flap + .25), .35, .85);
+      box(x - .6, by + .1, z + s*.2, .08, .14, .12, C.white, 0, 0, .6);
+      box(x + .15, by + .38 + Math.abs(flap)*.15, z + s*.55, .55, .06, .8, C.wing, 0, -s*(flap + .25), .35, .85);
     }
-    gem(x + .65, by, 0, .4, .2, .2, C.cap);
-    blob(x, 0, .9, .6);
+    gem(x + .65, by, z, .4, .2, .2, C.cap);
+    blob(x, z, .9, .6);
     return;
   }
-  blob(x, 0, o.w * 1.25, 1.3);
+  blob(x, z, o.w * 1.25, o.hz * 2 + .2);
 }
 
 const wrap = (base, factor, span) => ((base - dist * factor) % span + span) % span - span * .35;
@@ -352,25 +370,25 @@ const wrap = (base, factor, span) => ((base - dist * factor) % span + span) % sp
 function scenery() {
   const night = land === 2;
   box(40, -.8, 0, 170, 1.5, 110, pal.ground);
-  box(40, -.02, 0, 170, .04, 3.0, pal.track);
-  for (const z of [1.6, -1.6]) box(40, .03, z, 170, .06, .22, mix(pal.track, C.white, .35));
+  box(40, -.02, 0, 170, .04, 9.0, pal.track);
+  for (const z of [4.6, -4.6]) box(40, .03, z, 170, .06, .22, mix(pal.track, C.white, .35));
   for (let i = 0; i < 64; i++)         // pebbles
-    box(wrap(i * 1.9, 1, 121.6), .03, Math.sin(i * 7.7) * 1.3, .18, .05, .14, mix(pal.track, C.dark, .25));
+    box(wrap(i * 1.9, 1, 121.6), .03, Math.sin(i * 7.7) * 4.1, .18, .05, .14, mix(pal.track, C.dark, .25));
   for (let i = 0; i < 180; i++) {      // tufts and flowers on both sides
     const x = wrap(i * .68, 1, 122.4), r = Math.abs(Math.sin(i * 12.9));
-    const z = (i % 2 ? 1 : -1) * (2.2 + r * 8);
+    const z = (i % 2 ? 1 : -1) * (5.2 + r * 8);
     if (i % 5 < 3) gem(x, .15, z, .2, .5, .2, pal.leaf);
     else { box(x, .15, z, .05, .3, .05, pal.leaf); gem(x, .34, z, .3, .24, .3, [C.berry, C.sun, C.white, C.crystal2][i % 4], 0, 0, night ? .8 : .2); }
   }
   for (let i = 0; i < 38; i++) {       // round-topped trees lining the path
-    const x = wrap(i * 3.2, 1, 121.6), side = i % 2 ? 1 : -1, z = side * (5.5 + (i * 5 % 9)), h = 1.6 + (i % 3) * .5;
+    const x = wrap(i * 3.2, 1, 121.6), side = i % 2 ? 1 : -1, z = side * (8 + (i * 5 % 9)), h = 1.6 + (i % 3) * .5;
     box(x, h/2, z, .35, h, .35, C.log);
     gem(x, h + .7, z, 2.2, 2.4, 2.2, pal.leaf);
     gem(x + .1, h + 1.5, z, 1.4, 1.6, 1.4, mix(pal.leaf, C.sun, .25));
   }
   for (let i = 0; i < 24; i++) {       // hills
     const x = wrap(i * 6, .3, 144), side = i % 2 ? 1 : -1, h = 5 + (i * 7 % 5) * 1.3;
-    gem(x, 0, side * (19 + (i % 3) * 5), 12, h * 1.7, 11, mix(pal.hill, pal.sky, (i % 3) * .18));
+    gem(x, 0, side * (23 + (i % 3) * 5), 12, h * 1.7, 11, mix(pal.hill, pal.sky, (i % 3) * .18));
   }
   for (let i = 0; i < 10; i++) {       // clouds
     const x = 34 + (i * 13 % 24), yy = 8.5 + (i * 3 % 4);
@@ -393,7 +411,7 @@ function render() {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  gl.uniformMatrix4fv(U.vp, false, viewProj([-6.5, 5.8, 0], [8, 1.4, 0], w / h));
+  gl.uniformMatrix4fv(U.vp, false, viewProj([-6.5, 5.8, pz], [8, 1.4, pz], w / h));
   gl.uniform3fv(U.fog, pal.sky);
   gl.uniform3fv(U.sun, norm([-.35, .8, .55]));
   gl.uniform1f(U.light, pal.light);
@@ -401,8 +419,8 @@ function render() {
   for (const o of obstacles) obstacle(o);
   for (const p of pickups) {
     const by = p.y + Math.sin(t*5 + p.x) * .08;
-    gem(p.x, by, 0, .42, .46, .42, C.berry, 0, 0, .35);
-    gem(p.x + .05, by + .27, 0, .24, .14, .16, pal.leaf, .5);
+    gem(p.x, by, p.z, .42, .46, .42, C.berry, 0, 0, .35);
+    gem(p.x + .05, by + .27, p.z, .24, .14, .16, pal.leaf, .5);
   }
   dino();
   for (const b of bits) box(b.x, b.y, b.z, .14, .14, .14, b.color, b.life * 6, 0, .2);
@@ -433,18 +451,35 @@ function togglePause() {
   if (state === "run") { state = "paused"; panel("Paused", "Press P or tap to continue"); }
   else if (state === "paused") { state = "run"; panel(null); }
 }
+const STEER = { ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
 addEventListener("keydown", e => {
-  if (["Space","ArrowUp","ArrowDown"].includes(e.code)) e.preventDefault();
-  if (e.code === "Space" || e.code === "ArrowUp") { if (!e.repeat) state === "paused" ? togglePause() : jump(); }
-  else if (e.code === "ArrowDown") duck = true;
+  if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code)) e.preventDefault();
+  if (STEER[e.code]) { held[STEER[e.code]] = true; steerTo = null; }
+  else if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") { if (!e.repeat) state === "paused" ? togglePause() : jump(); }
+  else if (e.code === "ArrowDown" || e.code === "KeyS") duck = true;
   else if (e.code === "KeyP") togglePause();
 });
-addEventListener("keyup", e => { if (e.code === "ArrowDown") duck = false; });
-let touchY = null;
-canvas.addEventListener("pointerdown", e => { touchY = e.clientY; state === "paused" ? togglePause() : jump(); });
-addEventListener("pointermove", e => { if (touchY !== null && e.clientY - touchY > 30) duck = true; });
-for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { touchY = null; duck = false; });
-addEventListener("blur", () => { duck = false; if (state === "run") togglePause(); });
+addEventListener("keyup", e => {
+  if (STEER[e.code]) held[STEER[e.code]] = false;
+  else if (e.code === "ArrowDown" || e.code === "KeyS") duck = false;
+});
+// touch / mouse: tap or swipe up to jump, drag sideways to steer, swipe down to duck
+let touch = null;
+canvas.addEventListener("pointerdown", e => {
+  if (state !== "run") { state === "paused" ? togglePause() : start(); return; }
+  touch = { x: e.clientX, y: e.clientY, z: pz, moved: false };
+});
+addEventListener("pointermove", e => {
+  if (!touch) return;
+  const dx = e.clientX - touch.x, dy = e.clientY - touch.y;
+  if (Math.abs(dx) > 12) { touch.moved = true; steerTo = Math.max(-LIMIT, Math.min(LIMIT, touch.z + dx / innerWidth * 14)); }
+  if (dy > 40) { touch.moved = true; duck = true; }
+  else if (dy < -40 && !touch.jumped) { touch.moved = touch.jumped = true; jump(); }
+});
+addEventListener("pointerup", () => { if (touch && !touch.moved) jump(); release(); });
+addEventListener("pointercancel", release);
+function release() { touch = null; steerTo = null; duck = false; }
+addEventListener("blur", () => { release(); held.left = held.right = false; if (state === "run") togglePause(); });
 $("mute").addEventListener("click", e => {
   muted = !muted; e.target.textContent = "Sound: " + (muted ? "off" : "on"); e.target.blur();
 });
