@@ -16,17 +16,20 @@
   #title { font-size: clamp(40px, 9vw, 84px); margin: 0; color: #ffe45c; text-shadow: 0 5px 0 #e2562b, 0 10px 18px rgba(0,0,0,.3); }
   #msg { font-size: 20px; margin: 18px 12px 0; }
   #help { font-size: 14px; margin: 8px 12px 0; opacity: .9; }
+  #fire { position: fixed; bottom: 12px; left: 12px; border: 0; border-radius: 30px; padding: 16px 24px; background: #ff5a1f; color: #fff; font: bold 20px "Trebuchet MS", sans-serif; box-shadow: 0 4px 0 #a82c0c; cursor: pointer; }
+  #fire[hidden] { display: none; }
   #mute { position: fixed; bottom: 12px; right: 12px; border: 0; border-radius: 20px; padding: 8px 14px; background: rgba(40,25,80,.55); color: #fff; font: inherit; cursor: pointer; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div class="hud" id="berries">● 0</div>
+<div class="hud" id="berries">● 0 / 100</div>
+<button id="fire" hidden></button>
 <div class="hud" id="score"><div id="now">00000</div><div id="best">BEST 00000</div></div>
 <div class="hud" id="panel">
   <h1 id="title">Sunny Stomp</h1>
   <div id="msg">Press SPACE or tap to run</div>
-  <div id="help">← → or A D / drag: move &nbsp;·&nbsp; SPACE / ↑ / tap: jump &nbsp;·&nbsp; ↓ / swipe down: duck &nbsp;·&nbsp; P: pause</div>
+  <div id="help">← → or A D / drag: move &nbsp;·&nbsp; SPACE / ↑ / tap: jump &nbsp;·&nbsp; ↓ / swipe down: duck &nbsp;·&nbsp; P: pause<br>Eat 100 red berries to earn a fireball, then press F</div>
 </div>
 <button id="mute">Sound: on</button>
 
@@ -152,7 +155,7 @@ const C = {
   body: hex(0x19c2a6), belly: hex(0xffe9a8), spike: hex(0xff7a2f), crest: hex(0xff4f7b),
   white: hex(0xffffff), dark: hex(0x1b1635), stem: hex(0xfff1d6), cap: hex(0xf0435a),
   crystal: hex(0x9b5cff), crystal2: hex(0x4fd6ff), log: hex(0x9a5a32), ring: hex(0xe6b27a),
-  bug: hex(0xffb100), wing: hex(0xbdf4ff), berry: hex(0xff2f92), sun: hex(0xfff27a), shadow: hex(0x140f28),
+  bug: hex(0xffb100), wing: hex(0xbdf4ff), berry: hex(0xff1f3d), sun: hex(0xfff27a), shadow: hex(0x140f28),
 };
 
 /* ---------- sound: original synth tune, no files ---------- */
@@ -183,6 +186,8 @@ let state = "ready", t = 0, dist = 0, speed = 9, y = 0, vy = 0, duck = false;
 let score = 0, berries = 0, nextAt = 4, overAt = 0, land = 0, best = 0;
 let obstacles = [], pickups = [], bits = [];
 let pz = 0, vz = 0, steerTo = null;      // sideways position, speed, drag target
+const BERRIES_PER_FIREBALL = 100;
+let charges = 0, fireballs = [];
 const held = { left: false, right: false }, LIMIT = 3.7, LANES = [-2.8, 0, 2.8];
 try { best = +localStorage.getItem("sunnyStompBest") || 0; } catch (e) {}
 const pad = n => String(Math.floor(n)).padStart(5, "0");
@@ -190,9 +195,42 @@ $("best").textContent = "BEST " + pad(best);
 
 function reset() {
   dist = 0; speed = 9; y = 0; vy = 0; score = 0; berries = 0; nextAt = 4; land = 0; step = 0;
-  obstacles = []; pickups = []; bits = []; pz = 0; vz = 0; steerTo = null;
+  obstacles = []; pickups = []; bits = []; pz = 0; vz = 0; steerTo = null; charges = 0; fireballs = [];
   Object.assign(pal, LANDS[0]);
-  $("berries").textContent = "● 0";
+  hud();
+}
+function hud() {
+  $("berries").textContent = `● ${berries % BERRIES_PER_FIREBALL} / ${BERRIES_PER_FIREBALL}`;
+  $("fire").hidden = charges === 0;
+  $("fire").textContent = `Fire (F) × ${charges}`;
+}
+function shoot() {
+  if (state !== "run" || !charges) return;
+  charges--; hud();
+  fireballs.push({ x: 1.4, y: y + 1.2, z: pz });
+  tone(160, .35, "sawtooth", .08, 500);
+}
+// each fireball flies straight ahead and destroys the first obstacle in its path
+function updateFire(dt, move) {
+  for (const f of fireballs) {
+    const from = f.x;
+    f.x += 40 * dt;
+    f.y += (1 - f.y) * Math.min(1, dt * 8);
+    let hit = null;
+    for (const o of obstacles)
+      if (Math.abs(o.z - f.z) < o.hz + .35 && o.x + o.w/2 >= from && o.x - move - o.w/2 <= f.x && (!hit || o.x < hit.x)) hit = o;
+    if (hit) {
+      f.done = true;
+      obstacles.splice(obstacles.indexOf(hit), 1);
+      for (const color of [C.spike, C.sun, C.crest]) {
+        burst(hit.x, .9, color, 9);
+        for (const b of bits.slice(-9)) b.z += hit.z - pz;
+      }
+      score += 50;
+      tone(120, .3, "square", .09, -60);
+    }
+  }
+  fireballs = fireballs.filter(f => !f.done && f.x < 60);
 }
 function panel(title, msg) {
   $("panel").style.display = title ? "flex" : "none";
@@ -269,6 +307,7 @@ function update(dt) {
   }
   if (dist >= nextAt) spawn();
   const low = duck && y <= 0, top = y + (low ? 1.05 : 1.95), right = low ? 1.1 : .75;
+  updateFire(dt, move);
   for (const o of obstacles) {
     o.x -= move;
     if (o.x - o.w*.4 < right && o.x + o.w*.4 > -.5 && Math.abs(o.z - pz) < o.hz + .35 && y + .12 < o.hi && top > o.lo + .05) gameOver();
@@ -277,8 +316,9 @@ function update(dt) {
     p.x -= move;
     if (p.x < 1.3 && p.x > -.8 && Math.abs(p.z - pz) < .85 && p.y > y - .2 && p.y < top + .2) {
       p.got = true; berries++; score += 25;
-      $("berries").textContent = "● " + berries;
       tone(880, .12, "square", .04, 500); burst(p.x, p.y, C.berry, 5);
+      if (berries % BERRIES_PER_FIREBALL === 0) { charges++; tone(392, .5, "sawtooth", .07, 800); }
+      hud();
     }
   }
   obstacles = obstacles.filter(o => o.x > -14);
@@ -422,6 +462,12 @@ function render() {
     gem(p.x, by, p.z, .42, .46, .42, C.berry, 0, 0, .35);
     gem(p.x + .05, by + .27, p.z, .24, .14, .16, pal.leaf, .5);
   }
+  for (const f of fireballs) {
+    gem(f.x, f.y, f.z, .9, .9, .9, C.spike, t * 14, t * 9, 1);
+    gem(f.x, f.y, f.z, .65, .65, .65, C.sun, -t * 11, t * 13, 1);
+    for (let i = 1; i < 5; i++)
+      gem(f.x - i*.45, f.y + Math.sin(t*30 + i)*.1, f.z, .6 - i*.1, .6 - i*.1, .6 - i*.1, i % 2 ? C.crest : C.spike, t * 8, i, 1, 1 - i*.18);
+  }
   dino();
   for (const b of bits) box(b.x, b.y, b.z, .14, .14, .14, b.color, b.life * 6, 0, .2);
 }
@@ -457,6 +503,7 @@ addEventListener("keydown", e => {
   if (STEER[e.code]) { held[STEER[e.code]] = true; steerTo = null; }
   else if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") { if (!e.repeat) state === "paused" ? togglePause() : jump(); }
   else if (e.code === "ArrowDown" || e.code === "KeyS") duck = true;
+  else if (e.code === "KeyF") { if (!e.repeat) shoot(); }
   else if (e.code === "KeyP") togglePause();
 });
 addEventListener("keyup", e => {
@@ -480,6 +527,7 @@ addEventListener("pointerup", () => { if (touch && !touch.moved) jump(); release
 addEventListener("pointercancel", release);
 function release() { touch = null; steerTo = null; duck = false; }
 addEventListener("blur", () => { release(); held.left = held.right = false; if (state === "run") togglePause(); });
+$("fire").addEventListener("pointerdown", e => { e.preventDefault(); shoot(); });
 $("mute").addEventListener("click", e => {
   muted = !muted; e.target.textContent = "Sound: " + (muted ? "off" : "on"); e.target.blur();
 });
